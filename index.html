@@ -10,21 +10,20 @@
 <title>Private reader</title>
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="lock.css">
-<script src="lock.js" defer></script>
+<script src="pin.js" defer></script>
 </head>
 <body class="locked">
 <main class="gate">
   <img src="icon.svg" width="46" height="46" alt="">
   <p class="label">Personal library</p>
   <h1>Private reader</h1>
-  <p id="intro">Opening your reader…</p>
-  <form id="unlock" hidden autocomplete="off">
+  <p id="intro">Enter your four-digit PIN.</p>
+  <form id="unlock" autocomplete="off">
     <label for="pin" class="sr">Four-digit PIN</label>
-    <input id="pin" inputmode="numeric" type="password" autocomplete="off" maxlength="4" minlength="4" pattern="[0-9]{4}" placeholder="····" required aria-describedby="status">
+    <input id="pin" inputmode="numeric" enterkeyhint="go" type="password" autocomplete="off" maxlength="4" minlength="4" pattern="[0-9]{4}" placeholder="····" required aria-describedby="status">
     <button type="submit">Unlock <span aria-hidden="true">→</span></button>
   </form>
   <div id="status" role="status" aria-live="polite"></div>
-  <button type="button" id="forget" hidden>Forget this browser</button>
   <noscript>Turn on JavaScript to open the reader.</noscript>
 </main>
 </body>

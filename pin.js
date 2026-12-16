@@ -4,10 +4,9 @@
   const pin=document.getElementById('pin');
   const intro=document.getElementById('intro');
   const status=document.getElementById('status');
-  const forget=document.getElementById('forget');
-  const encoded=location.hash.match(/^#setup=([0-9A-Za-z_-]{43})$/);
-  if(location.hash.startsWith('#setup='))history.replaceState(null,'',location.pathname);
+  if(location.hash.startsWith('#setup=')||location.search==='?pin')history.replaceState(null,'',location.pathname);
   if(window.self!==window.top || !window.isSecureContext || !window.crypto?.subtle || !window.DecompressionStream){
+    form.hidden=true;
     intro.textContent='Open the direct link in a current version of Safari or Chrome.';
     return;
   }
@@ -15,14 +14,17 @@
   const appID='private-reader:'+location.pathname.replace(/index\.html$/,'');
   const encoder = new TextEncoder(), decoder = new TextDecoder();
   let db=null;
-  try {
-    db=await new Promise((ok,fail)=>{
-      const request=indexedDB.open(appID,1);
-      request.onupgradeneeded=()=>request.result.createObjectStore('browser');
-      request.onsuccess=()=>ok(request.result);
-      request.onerror=()=>fail(request.error);
-    });
-  } catch {}
+  const localState=(async()=>{
+    try {
+      db=await new Promise((ok,fail)=>{
+        const request=indexedDB.open(appID,1);
+        request.onupgradeneeded=()=>request.result.createObjectStore('browser');
+        request.onsuccess=()=>ok(request.result);
+        request.onerror=()=>fail(request.error);
+      });
+    } catch {}
+    if(db)await store('remove','pair').catch(()=>{});
+  })();
   function store(op,name,value){
     return new Promise((ok,fail)=>{
       if(!db){fail(Error('No local storage'));return;}
@@ -33,17 +35,6 @@
       tx.onabort=()=>fail(tx.error);
     });
   }
-  let paired=await store('get','pair').catch(()=>null);
-  if(encoded){
-    const bytes=Uint8Array.from(atob(encoded[1].replaceAll('-','+').replaceAll('_','/')+'='),c=>c.charCodeAt(0));
-    paired=await crypto.subtle.importKey('raw',bytes,'PBKDF2',false,['deriveKey']);
-    bytes.fill(0);
-    encoded[1]=encoded[0]='';
-  }
-  if(!paired){
-    intro.textContent='Scan your private setup code to pair this browser. Once paired, you can unlock with your PIN.';
-    return;
-  }
   function concat(a,b){
     const out=new Uint8Array(a.length+b.length);
     out.set(a,0);out.set(b,a.length);return out;
@@ -51,7 +42,7 @@
   const fetchBytes=async file=>{
     const r=await fetch(file,{credentials:'omit',referrerPolicy:'no-referrer',mode:'same-origin'});
     if(!r.ok)throw Error('Download failed');
-    if(file==='library.dat'||file==='unlock.dat'){
+    if(file==='library.dat'||file==='access.dat'){
       try{const c=await caches.open('reader:'+new URL('.',location.href).pathname+'v1');await c.put(new URL(file,location.href).href,r.clone());}catch{}
     }
     return new Uint8Array(await r.arrayBuffer());
@@ -60,13 +51,20 @@
     return crypto.subtle.decrypt({name:'AES-GCM',iv:data.subarray(0,12),additionalData:encoder.encode(context)},key,data.subarray(12));
   }
   async function unlock(code){
-    const envelope=await fetchBytes('unlock.dat');
+    const envelope=await fetchBytes('access.dat');
     if(envelope.byteLength!==80)throw Error('Invalid file');
-    const wrap=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',
-      salt:concat(envelope.subarray(0,20),encoder.encode(code)),iterations:740000},
-      paired,{name:'AES-GCM',length:256},false,['decrypt']);
+    const wrap=await new Promise((resolve,reject)=>{
+      const worker=new Worker('./key.js');
+      worker.onmessage=event=>{
+        worker.terminate();
+        if(event.data)resolve(event.data);
+        else reject(Error('Key unavailable'));
+      };
+      worker.onerror=()=>{worker.terminate();reject(Error('Could not load key worker'));};
+      worker.postMessage({code,salt:envelope.slice(0,20)});
+    });
     let raw;
-    try{raw=await open(envelope.subarray(20),'reader-v1',wrap);}
+    try{raw=await open(envelope.subarray(20),'pin-v2',wrap);}
     catch{return null;}
     const content=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt','encrypt']);
     new Uint8Array(raw).fill(0);
@@ -95,6 +93,7 @@
     const data=await open(await fetchBytes('library.dat'),'library',key);
     const stream=new Blob([data]).stream().pipeThrough(new DecompressionStream('gzip'));
     const app=await new Response(stream).json();
+    await localState;
     window.preferences=await preferences(key);
     window.libraryCatalog=app.catalog;
     window.libraryBody=app.posts;
@@ -134,14 +133,10 @@
     history.replaceState(null,'',location.pathname);
     location.reload();
   }
-  forget.onclick=async()=>{
-    if(!confirm('Forget this browser and its saved reading positions? You will need your private code to pair it again.'))return;
-    await store('remove','pair');await store('remove','prefs');wipe();
-  };
-  form.hidden=false;
-  forget.hidden=!db||!!encoded;
-  intro.textContent='Enter your four-digit PIN to unlock.';
-  pin.addEventListener('input',()=>{pin.value=pin.value.replace(/\D/g,'').slice(0,4);});
+  pin.addEventListener('input',()=>{
+    pin.value=pin.value.replace(/\D/g,'').slice(0,4);
+    if(pin.value.length===4&&!busy)form.requestSubmit();
+  });
   let busy=false,bad=0;
   form.addEventListener('submit',async e=>{
     e.preventDefault();
@@ -154,10 +149,6 @@
     try{
       const key=await unlock(code);
       if(key){
-        if(encoded){
-          try{await store('put','pair',paired);}
-          catch{alert('This browser could not remember the setup. Keep your private code for your next visit.');}
-        }
         status.textContent='Opening your library…';
         await start(key);
         let last=Date.now(),hidden=0;
@@ -178,7 +169,7 @@
         return;
       }
       bad++;
-      status.textContent='Couldn’t unlock. Check your PIN and setup link.';
+      status.textContent='Incorrect PIN. Try again.';
       if(bad>=4)await new Promise(r=>setTimeout(r,Math.min(30000,1000*2**(bad-4))));
     }catch{
       status.textContent='Couldn’t load the library. Check your connection and retry.';
